@@ -1,7 +1,6 @@
-
 import { Bell, Search, User } from "lucide-react";
 
-function Navbar() {
+function Navbar({ searchTerm, onSearchChange }) {
   return (
     <nav className="navbar">
       <h2>PulseWorks AI</h2>
@@ -9,7 +8,13 @@ function Navbar() {
       <div className="nav-right">
         <div className="search-box">
           <Search size={18} />
-          <input placeholder="Search tasks..." />
+
+          <input
+            type="text"
+            placeholder="Search tasks..."
+            value={searchTerm}
+            onChange={(e) => onSearchChange(e.target.value)}
+          />
         </div>
 
         <Bell size={20} />

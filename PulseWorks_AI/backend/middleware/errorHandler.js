@@ -10,6 +10,14 @@ module.exports = (err, req, res, next) => {
     statusCode = 400;
     message = 'Invalid resource ID';
   }
+  if (err.name === 'MulterError') {
+    statusCode = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+    message = err.code === 'LIMIT_FILE_SIZE' ? 'Image must be 5 MB or smaller' : err.message;
+  }
+  if (err.http_code && err.message) {
+    statusCode = 502;
+    message = 'Image upload service failed. Please try again.';
+  }
   if (err.code === 11000) {
     statusCode = 409;
     message = 'A record with this unique value already exists';

@@ -344,6 +344,21 @@ body {
   flex-wrap: wrap;
 }
 
+.delete-button {
+  background-color: #dc2626;
+  color: white;
+  border: none;
+  padding: 9px 18px;
+  border-radius: 6px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 0.2s ease;
+}
+
+.delete-button:hover {
+  background-color: #991b1b;
+}
+
 @media (max-width: 768px) {
   .task-list {
     grid-template-columns: 1fr;
