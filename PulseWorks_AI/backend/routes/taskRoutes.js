@@ -1,14 +1,23 @@
 const express = require('express');
+
 const controller = require('../controllers/taskController');
+const protect = require('../middleware/authMiddleware');
 const { upload } = require('../middleware/upload');
+
 const router = express.Router();
+
+// All task routes require login.
+router.use(protect);
 
 router.route('/')
   .get(controller.getTasks)
   .post(controller.createTask);
 
-// Form-data field name must be: attachment
-router.post('/:id/attachments', upload.single('attachment'), controller.uploadTaskAttachment);
+router.post(
+  '/:id/attachments',
+  upload.single('attachment'),
+  controller.uploadTaskAttachment
+);
 
 router.route('/:id')
   .get(controller.getTask)
