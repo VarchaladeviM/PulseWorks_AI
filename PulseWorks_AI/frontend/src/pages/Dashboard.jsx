@@ -1,576 +1,649 @@
 import { useEffect, useMemo, useState } from "react";
+import { io } from "socket.io-client";
+import { Sparkles } from "lucide-react";
 import Navbar from "../components/Navbar";
 import Sidebar from "../components/Sidebar";
 import TaskCard from "../components/TaskCard";
 import TaskForm from "../components/TaskForm";
+import ActivityFeed from "../components/ActivityFeed";
+import WorkspaceChat from "../components/WorkspaceChat";
+import { API_URL, SOCKET_URL } from "../utils/config";
 
-const initialTasks = [];
-
-function readTasks() {
-  try {
-    const saved = JSON.parse(
-      localStorage.getItem("pulseworks-tasks") || "[]"
-    );
-
-    return Array.isArray(saved) ? saved : initialTasks;
-  } catch {
-    return initialTasks;
+function TaskGrid({ items, onEdit, onDelete, onSummarize, summarizingId }) {
+  if (!items.length) {
+    return <p className="empty-state">No tasks found.</p>;
   }
+
+  return (
+    <div className="task-grid">
+      {items.map((task) => (
+        <TaskCard
+          key={task.id}
+          task={task}
+          onEdit={onEdit}
+          onDelete={onDelete}
+          onSummarize={onSummarize}
+          summarizingId={summarizingId}
+        />
+      ))}
+    </div>
+  );
 }
 
-export default function Dashboard() {
-  const [activePage, setActivePage] = useState(() => {
-    const page = window.location.hash.slice(1);
-
-    return ["dashboard", "tasks", "analytics", "settings"].includes(page)
-      ? page
-      : "dashboard";
-  });
-
-  const [tasks, setTasks] = useState(readTasks);
+function Dashboard({ user, onLogout }) {
+  const [tasks, setTasks] = useState([]);
+  const [activePage, setActivePage] = useState("dashboard");
   const [searchTerm, setSearchTerm] = useState("");
   const [editingTask, setEditingTask] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [apiError, setApiError] = useState("");
+  const [summarizingId, setSummarizingId] = useState(null);
+  const [workspaceSummary, setWorkspaceSummary] = useState("");
+  const [digestLoading, setDigestLoading] = useState(false);
 
-  const [apiState, setApiState] = useState({
-    loading: false,
-    error: "",
-    message: "",
-  });
+  const [socket] = useState(() =>
+    io(SOCKET_URL, {
+      withCredentials: true,
+      autoConnect: false,
+    })
+  );
+  const [socketConnected, setSocketConnected] = useState(false);
+  const [onlineUsers, setOnlineUsers] = useState([]);
+  const [notifications, setNotifications] = useState([]);
 
   const [settings, setSettings] = useState(() => {
     try {
-      return JSON.parse(
-        localStorage.getItem("pulseworks-settings") ||
-          '{"notifications":true,"compact":false}'
+      return (
+        JSON.parse(localStorage.getItem("pulseworks-settings")) || {
+          compactMode: false,
+        }
       );
     } catch {
-      return { notifications: true, compact: false };
+      return { compactMode: false };
     }
   });
 
-  // Save tasks in localStorage
-  useEffect(() => {
-    localStorage.setItem("pulseworks-tasks", JSON.stringify(tasks));
-  }, [tasks]);
+  function mapTask(task) {
+    return {
+      ...task,
+      id: task._id,
+    };
+  }
 
-  // Save settings
+  async function request(url, options = {}) {
+    const response = await fetch(API_URL + url, {
+      ...options,
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    });
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new Error(result.message || "Request failed");
+    }
+
+    return result;
+  }
+
+  useEffect(() => {
+    let active = true;
+
+    async function fetchInitialTasks() {
+      try {
+        const result = await request("/tasks");
+        if (active) {
+          setTasks((result.data || []).map(mapTask));
+        }
+      } catch (error) {
+        if (active) {
+          setApiError(error.message);
+        }
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    }
+
+    fetchInitialTasks();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    function handleConnect() {
+      setSocketConnected(true);
+    }
+
+    function handleDisconnect() {
+      setSocketConnected(false);
+    }
+
+    function handleOnlineUsers(users) {
+      setOnlineUsers(users || []);
+    }
+
+    function handleNotification(notification) {
+      setNotifications((previous) => [
+        { ...notification, read: false },
+        ...previous.slice(0, 24),
+      ]);
+    }
+
+    socket.on("connect", handleConnect);
+    socket.on("disconnect", handleDisconnect);
+    socket.on("workspace:users", handleOnlineUsers);
+    socket.on("notification:new", handleNotification);
+    socket.connect();
+
+    return () => {
+      socket.off("connect", handleConnect);
+      socket.off("disconnect", handleDisconnect);
+      socket.off("workspace:users", handleOnlineUsers);
+      socket.off("notification:new", handleNotification);
+      socket.disconnect();
+    };
+  }, [socket]);
+
   useEffect(() => {
     localStorage.setItem("pulseworks-settings", JSON.stringify(settings));
 
-    document.body.classList.toggle(
-      "compact-mode",
-      settings.compact
-    );
+    document.body.classList.toggle("compact-mode", settings.compactMode);
+
+    return () => {
+      document.body.classList.remove("compact-mode");
+    };
   }, [settings]);
 
-  // Navigation
+  useEffect(() => {
+    function handleHashChange() {
+      const page = window.location.hash.replace("#", "");
+
+      if (["dashboard", "tasks", "analytics", "settings"].includes(page)) {
+        setActivePage(page);
+      }
+    }
+
+    window.addEventListener("hashchange", handleHashChange);
+
+    return () => {
+      window.removeEventListener("hashchange", handleHashChange);
+    };
+  }, []);
+
   function navigate(page) {
     setActivePage(page);
     window.location.hash = page;
   }
 
-  useEffect(() => {
-    const onHashChange = () => {
-      const page = window.location.hash.slice(1);
+  async function addTask(task) {
+    try {
+      setApiError("");
 
-      if (
-        ["dashboard", "tasks", "analytics", "settings"].includes(page)
-      ) {
-        setActivePage(page);
-      }
-    };
+      const result = await request("/tasks", {
+        method: "POST",
+        body: JSON.stringify({
+          title: task.title,
+          description: task.description,
+          aiSummary: task.aiSummary || "",
+          priority: task.priority,
+          status: task.status,
+        }),
+      });
 
-    window.addEventListener("hashchange", onHashChange);
+      setTasks((previous) => [mapTask(result.data), ...previous]);
 
-    return () => {
-      window.removeEventListener("hashchange", onHashChange);
-    };
-  }, []);
-
-  // CREATE TASK
-  function addTask(task) {
-    setTasks((previous) => [...previous, task]);
-
-    setApiState({
-      loading: false,
-      error: "",
-      message: "Task created successfully.",
-    });
+      setActivePage("tasks");
+      return true;
+    } catch (error) {
+      setApiError(error.message);
+      return false;
+    }
   }
 
-  // UPDATE TASK
-  function updateTask(updatedTask) {
-    setTasks((previous) =>
-      previous.map((task) =>
-        task.id === updatedTask.id ? updatedTask : task
-      )
-    );
+  async function updateTask(updatedTask) {
+    try {
+      setApiError("");
 
-    setEditingTask(null);
+      const result = await request("/tasks/" + editingTask.id, {
+        method: "PUT",
+        body: JSON.stringify({
+          title: updatedTask.title,
+          description: updatedTask.description,
+          aiSummary: updatedTask.aiSummary || "",
+          priority: updatedTask.priority,
+          status: updatedTask.status,
+        }),
+      });
 
-    setApiState({
-      loading: false,
-      error: "",
-      message: "Task updated successfully.",
-    });
+      setTasks((previous) =>
+        previous.map((task) =>
+          task.id === editingTask.id ? mapTask(result.data) : task
+        )
+      );
+
+      setEditingTask(null);
+      return true;
+    } catch (error) {
+      setApiError(error.message);
+      return false;
+    }
   }
 
-  // DELETE TASK
-  function deleteTask(id) {
-    const confirmDelete = window.confirm(
+  async function deleteTask(id) {
+    const confirmed = window.confirm(
       "Are you sure you want to delete this task?"
     );
 
-    if (!confirmDelete) return;
+    if (!confirmed) return;
 
-    setTasks((previous) =>
-      previous.filter((task) => task.id !== id)
-    );
+    try {
+      setApiError("");
 
-    if (editingTask?.id === id) {
-      setEditingTask(null);
+      await request("/tasks/" + id, {
+        method: "DELETE",
+      });
+
+      setTasks((previous) => previous.filter((task) => task.id !== id));
+    } catch (error) {
+      setApiError(error.message);
     }
-
-    setApiState({
-      loading: false,
-      error: "",
-      message: "Task deleted successfully.",
-    });
   }
 
-  // EDIT TASK
+  async function summarizeTaskCard(task) {
+    try {
+      setApiError("");
+      setSummarizingId(task.id);
+
+      const result = await request(`/ai/summarize-task/${task.id}`, {
+        method: "POST",
+        body: JSON.stringify({ save: true }),
+      });
+
+      const updated = result.data
+        ? mapTask(result.data)
+        : { ...task, aiSummary: result.summary };
+
+      setTasks((previous) =>
+        previous.map((item) => (item.id === task.id ? updated : item))
+      );
+    } catch (error) {
+      setApiError(error.message);
+    } finally {
+      setSummarizingId(null);
+    }
+  }
+
+  async function generateWorkspaceDigest() {
+    try {
+      setApiError("");
+      setDigestLoading(true);
+
+      const result = await request("/ai/summarize-workspace", {
+        method: "POST",
+      });
+
+      setWorkspaceSummary(result.summary || "");
+    } catch (error) {
+      setApiError(error.message);
+    } finally {
+      setDigestLoading(false);
+    }
+  }
+
   function editTask(task) {
     setEditingTask(task);
     navigate("tasks");
   }
 
-  // CANCEL EDIT
   function cancelEdit() {
     setEditingTask(null);
   }
 
-  // Import sample tasks
   async function importSampleTasks() {
-    setApiState({
-      loading: true,
-      error: "",
-      message: "",
-    });
-
-    const controller = new AbortController();
-
-    const timeout = setTimeout(() => controller.abort(), 8000);
-
     try {
+      setApiError("");
+
       const response = await fetch(
-        "https://jsonplaceholder.typicode.com/todos?_limit=5",
-        {
-          method: "GET",
-          headers: {
-            Accept: "application/json",
-          },
-          signal: controller.signal,
-        }
+        "https://jsonplaceholder.typicode.com/todos?_limit=5"
       );
 
       if (!response.ok) {
-        throw new Error(
-          `The sample service returned ${response.status}.`
-        );
+        throw new Error("Unable to load sample tasks");
       }
 
-      const data = await response.json();
+      const sampleTasks = await response.json();
 
-      if (!Array.isArray(data)) {
-        throw new Error("Unexpected response format.");
+      const importedTasks = [];
+
+      for (const task of sampleTasks) {
+        const result = await request("/tasks", {
+          method: "POST",
+          body: JSON.stringify({
+            title: task.title.slice(0, 50),
+            description:
+              "Sample task imported from JSONPlaceholder. Task number " +
+              task.id +
+              ".",
+            priority: "Medium",
+            status: task.completed ? "Completed" : "Pending",
+          }),
+        });
+
+        importedTasks.push(mapTask(result.data));
       }
 
-      const imported = data
-        .slice(0, 5)
-        .filter(
-          (item) =>
-            Number.isInteger(item.id) &&
-            typeof item.title === "string" &&
-            typeof item.completed === "boolean"
-        )
-        .map((item) => ({
-          id: `api-${item.id}-${Date.now()}`,
-          title: item.title.slice(0, 50),
-          description: "Imported sample task from JSONPlaceholder.",
-          priority: "Low",
-          status: item.completed ? "Completed" : "Pending",
-        }));
-
-      if (!imported.length) {
-        throw new Error("No valid sample tasks were returned.");
-      }
-
-      setTasks((previous) => [...previous, ...imported]);
-
-      setApiState({
-        loading: false,
-        error: "",
-        message: `${imported.length} sample tasks imported.`,
-      });
+      setTasks((previous) => [...importedTasks, ...previous]);
     } catch (error) {
-      setApiState({
-        loading: false,
-        error:
-          error.name === "AbortError"
-            ? "Request timed out. Please try again."
-            : error.message || "Unable to load sample tasks.",
-        message: "",
-      });
-    } finally {
-      clearTimeout(timeout);
+      setApiError(error.message);
     }
   }
 
-  // Task statistics
-  const counts = useMemo(
-    () => ({
-      total: tasks.length,
-      completed: tasks.filter(
-        (task) => task.status === "Completed"
-      ).length,
-      progress: tasks.filter(
-        (task) => task.status === "In Progress"
-      ).length,
-      pending: tasks.filter(
-        (task) => task.status === "Pending"
-      ).length,
-    }),
-    [tasks]
-  );
+  const filteredTasks = useMemo(() => {
+    return tasks.filter((task) =>
+      (
+        task.title +
+        " " +
+        task.description +
+        " " +
+        (task.aiSummary || "") +
+        " " +
+        task.status +
+        " " +
+        task.priority
+      )
+        .toLowerCase()
+        .includes(searchTerm.toLowerCase())
+    );
+  }, [tasks, searchTerm]);
 
-  // Search and Display tasks
-const filteredTasks = tasks.filter((task) =>
-  `${task.title} ${task.description}`
-    .toLowerCase()
-    .includes(searchTerm.toLowerCase())
-);
+  const completedTasks = tasks.filter(
+    (task) => task.status === "Completed"
+  ).length;
 
-const shownTasks =
-  activePage === "tasks"
-    ? filteredTasks
-    : activePage === "dashboard"
-    ? filteredTasks.slice(-3).reverse()
-    : [];
+  const pendingTasks = tasks.filter(
+    (task) => task.status === "Pending"
+  ).length;
+
+  const progressTasks = tasks.filter(
+    (task) => task.status === "In Progress"
+  ).length;
+
+  const completionRate = tasks.length
+    ? Math.round((completedTasks / tasks.length) * 100)
+    : 0;
+
+  const unreadCount = notifications.filter((item) => !item.read).length;
+
+  function markAllNotificationsRead() {
+    setNotifications((previous) =>
+      previous.map((item) => ({ ...item, read: true }))
+    );
+  }
+
+  function clearNotifications() {
+    setNotifications([]);
+  }
 
   return (
-    <div className="app-shell">
+    <div className="workspace">
       <Navbar
-  searchTerm={searchTerm}
-  onSearchChange={setSearchTerm}
-/>
+        searchTerm={searchTerm}
+        onSearchChange={setSearchTerm}
+        user={user}
+        onLogout={onLogout}
+        notifications={notifications}
+        unreadCount={unreadCount}
+        onMarkAllRead={markAllNotificationsRead}
+        onClearNotifications={clearNotifications}
+      />
 
       <div className="dashboard-layout">
-        <Sidebar
-          activePage={activePage}
-          onNavigate={navigate}
-        />
+        <Sidebar activePage={activePage} onNavigate={navigate} />
 
         <main className="dashboard-content">
+          {apiError && (
+            <div className="error-banner">
+              <span>{apiError}</span>
+              <button type="button" onClick={() => setApiError("")}>
+                ×
+              </button>
+            </div>
+          )}
 
-          {/* DASHBOARD PAGE */}
           {activePage === "dashboard" && (
-            <>
+            <section className="page-section">
               <div className="page-heading">
                 <div>
-                  <span className="eyebrow">OVERVIEW</span>
-                  <h1>Welcome back!</h1>
-                  <p>
-                    Here’s what’s happening in your workspace.
-                  </p>
+                  <h1>Welcome, {user?.name || "User"}!</h1>
+                  <p>Here is your workspace overview.</p>
                 </div>
 
+                <div className="heading-actions">
+                  <button
+                    type="button"
+                    className="ai-button"
+                    onClick={generateWorkspaceDigest}
+                    disabled={digestLoading || tasks.length === 0}
+                  >
+                    <Sparkles size={16} />
+                    {digestLoading ? "Summarizing..." : "AI Workspace Digest"}
+                  </button>
+
+                  <button
+                    type="button"
+                    className="create-button"
+                    onClick={() => navigate("tasks")}
+                  >
+                    + Create Task
+                  </button>
+                </div>
+              </div>
+
+              {workspaceSummary && (
+                <div className="ai-digest-card">
+                  <div className="ai-summary-header">
+                    <span>
+                      <Sparkles size={15} /> AI Workspace Task Digest
+                    </span>
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => setWorkspaceSummary("")}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                  <p className="ai-summary-text">{workspaceSummary}</p>
+                </div>
+              )}
+
+              <div className="stats-grid">
+                <div className="stat-card">
+                  <h3>Total Tasks</h3>
+                  <h2>{tasks.length}</h2>
+                </div>
+
+                <div className="stat-card">
+                  <h3>Pending</h3>
+                  <h2>{pendingTasks}</h2>
+                </div>
+
+                <div className="stat-card">
+                  <h3>In Progress</h3>
+                  <h2>{progressTasks}</h2>
+                </div>
+
+                <div className="stat-card">
+                  <h3>Completed</h3>
+                  <h2>{completedTasks}</h2>
+                </div>
+              </div>
+
+              <div className="section-heading">
+                <h2>Recent Tasks</h2>
+
                 <button
-                  className="primary-button"
-                  onClick={() => {
-                    setEditingTask(null);
-                    navigate("tasks");
-                  }}
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => navigate("tasks")}
                 >
-                  + New task
+                  View All
                 </button>
               </div>
 
-              <Stats counts={counts} />
-
-              <section className="panel">
-                <div className="panel-heading">
-                  <div>
-                    <h2>Recent tasks</h2>
-                    <p>Your latest workspace activity</p>
-                  </div>
-
-                  <button
-                    className="text-button"
-                    onClick={() => navigate("tasks")}
-                  >
-                    View all
-                  </button>
-                </div>
-
+              {loading ? (
+                <p>Loading tasks...</p>
+              ) : (
                 <TaskGrid
-                tasks={filteredTasks}
-                onEdit={editTask}
-                onDelete={deleteTask}
-               />
-              </section>
-            </>
-          )}
-
-          {/* TASKS PAGE */}
-          {activePage === "tasks" && (
-            <>
-              <div className="page-heading">
-                <div>
-                  <span className="eyebrow">WORKSPACE</span>
-                  <h1>Tasks</h1>
-                  <p>
-                    Create, import and manage your work.
-                  </p>
-                </div>
-              </div>
-
-              <Stats counts={counts} />
-
-              <div className="tasks-columns">
-                <TaskForm
-                  onTaskCreated={addTask}
-                  editingTask={editingTask}
-                  onTaskUpdated={updateTask}
-                  onCancelEdit={cancelEdit}
-                />
-
-                <section className="panel import-panel">
-                  <h2>External API</h2>
-
-                  <p>
-                    Import up to five demo tasks from JSONPlaceholder.
-                  </p>
-
-                  <button
-                    className="secondary-button"
-                    onClick={importSampleTasks}
-                    disabled={apiState.loading}
-                  >
-                    {apiState.loading
-                      ? "Loading…"
-                      : "↓ Import sample tasks"}
-                  </button>
-
-                  <p className="api-note">
-                    Read-only HTTPS request. No API key or personal
-                    data is sent.
-                  </p>
-
-                  {apiState.error && (
-                    <p className="error" role="alert">
-                      {apiState.error}
-                    </p>
-                  )}
-
-                  {apiState.message && (
-                    <p className="success" role="status">
-                      {apiState.message}
-                    </p>
-                  )}
-                </section>
-              </div>
-
-              <section className="panel">
-                <div className="panel-heading">
-                  <h2>
-                    All tasks{" "}
-                    <span className="count-pill">
-                      {counts.total}
-                    </span>
-                  </h2>
-                </div>
-
-                <TaskGrid
-                  tasks={tasks}
+                  items={tasks.slice(0, 4)}
                   onEdit={editTask}
                   onDelete={deleteTask}
+                  onSummarize={summarizeTaskCard}
+                  summarizingId={summarizingId}
                 />
-              </section>
-            </>
+              )}
+
+              <div className="workspace-live-section">
+                <ActivityFeed socket={socket} connected={socketConnected} />
+                <WorkspaceChat
+                  socket={socket}
+                  connected={socketConnected}
+                  onlineUsers={onlineUsers}
+                  currentUser={user}
+                />
+              </div>
+            </section>
           )}
 
-          {/* ANALYTICS PAGE */}
-          {activePage === "analytics" && (
-            <>
+          {activePage === "tasks" && (
+            <section className="page-section">
               <div className="page-heading">
                 <div>
-                  <span className="eyebrow">INSIGHTS</span>
-                  <h1>Analytics</h1>
-                  <p>
-                    A live summary based on your workspace tasks.
-                  </p>
+                  <h1>Task Management</h1>
+                  <p>Create, update, and AI-summarize your tasks.</p>
                 </div>
               </div>
 
-              <Stats counts={counts} />
+              <TaskForm
+                key={editingTask?.id || "new"}
+                onTaskCreated={addTask}
+                editingTask={editingTask}
+                onTaskUpdated={updateTask}
+                onCancelEdit={cancelEdit}
+              />
 
-              <section className="panel">
-                <h2>Task completion</h2>
+              <div className="section-heading">
+                <h2>All Tasks ({filteredTasks.length})</h2>
+
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={importSampleTasks}
+                >
+                  Import Sample Tasks
+                </button>
+              </div>
+
+              {loading ? (
+                <p>Loading tasks...</p>
+              ) : (
+                <TaskGrid
+                  items={filteredTasks}
+                  onEdit={editTask}
+                  onDelete={deleteTask}
+                  onSummarize={summarizeTaskCard}
+                  summarizingId={summarizingId}
+                />
+              )}
+            </section>
+          )}
+
+          {activePage === "analytics" && (
+            <section className="page-section">
+              <h1>Analytics</h1>
+              <p>Track your task completion and progress.</p>
+
+              <div className="stats-grid">
+                <div className="stat-card">
+                  <h3>Total Tasks</h3>
+                  <h2>{tasks.length}</h2>
+                </div>
+
+                <div className="stat-card">
+                  <h3>Completed</h3>
+                  <h2>{completedTasks}</h2>
+                </div>
+
+                <div className="stat-card">
+                  <h3>Pending</h3>
+                  <h2>{pendingTasks}</h2>
+                </div>
+
+                <div className="stat-card">
+                  <h3>Completion Rate</h3>
+                  <h2>{completionRate}%</h2>
+                </div>
+              </div>
+
+              <div className="analytics-card">
+                <h2>Task Completion</h2>
 
                 <div className="progress-track">
                   <div
                     className="progress-fill"
                     style={{
-                      width: `${
-                        counts.total
-                          ? (counts.completed / counts.total) * 100
-                          : 0
-                      }%`,
+                      width: completionRate + "%",
                     }}
                   />
                 </div>
 
-                <div className="progress-caption">
-                  <strong>
-                    {counts.total
-                      ? Math.round(
-                          (counts.completed / counts.total) * 100
-                        )
-                      : 0}
-                    % completed
-                  </strong>
-
-                  <span>
-                    {counts.completed} of {counts.total} tasks
-                  </span>
-                </div>
-
-                <div className="analytics-rows">
-                  {[
-                    ["Completed", counts.completed],
-                    ["In Progress", counts.progress],
-                    ["Pending", counts.pending],
-                  ].map(([label, value]) => (
-                    <div className="analytics-row" key={label}>
-                      <span>{label}</span>
-                      <strong>{value}</strong>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            </>
+                <p>{completionRate}% of your tasks are completed.</p>
+              </div>
+            </section>
           )}
 
-          {/* SETTINGS PAGE */}
           {activePage === "settings" && (
-            <>
-              <div className="page-heading">
-                <div>
-                  <span className="eyebrow">PREFERENCES</span>
-                  <h1>Settings</h1>
-                  <p>
-                    Manage your workspace experience.
-                  </p>
-                </div>
+            <section className="page-section">
+              <h1>Settings</h1>
+              <p>Manage your workspace preferences.</p>
+
+              <div className="settings-card">
+                <h3>Compact Mode</h3>
+
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={settings.compactMode}
+                    onChange={(event) =>
+                      setSettings((previous) => ({
+                        ...previous,
+                        compactMode: event.target.checked,
+                      }))
+                    }
+                  />
+                  Enable compact layout
+                </label>
               </div>
 
-              <section className="panel settings-panel">
-                <h2>Workspace preferences</h2>
-
-                <label className="setting-row">
-                  <span>
-                    <strong>Notifications</strong>
-                    <small>
-                      Enable workspace notification indicators.
-                    </small>
-                  </span>
-
-                  <input
-                    type="checkbox"
-                    checked={!!settings.notifications}
-                    onChange={(event) =>
-                      setSettings((previous) => ({
-                        ...previous,
-                        notifications: event.target.checked,
-                      }))
-                    }
-                  />
-                </label>
-
-                <label className="setting-row">
-                  <span>
-                    <strong>Compact view</strong>
-                    <small>
-                      Use reduced spacing across the workspace.
-                    </small>
-                  </span>
-
-                  <input
-                    type="checkbox"
-                    checked={!!settings.compact}
-                    onChange={(event) =>
-                      setSettings((previous) => ({
-                        ...previous,
-                        compact: event.target.checked,
-                      }))
-                    }
-                  />
-                </label>
-
-                <p className="api-note">
-                  Preferences are stored locally in this browser.
-                </p>
-              </section>
-            </>
+              <div className="settings-card">
+                <h3>Account</h3>
+                <p>Name: {user?.name}</p>
+                <p>Email: {user?.email}</p>
+                <p>Role: {user?.role}</p>
+              </div>
+            </section>
           )}
-
         </main>
       </div>
     </div>
   );
 }
 
-// STATISTICS COMPONENT
-function Stats({ counts }) {
-  return (
-    <div className="stats">
-      <Stat value={counts.total} label="Total tasks" />
-      <Stat value={counts.completed} label="Completed" />
-      <Stat value={counts.progress} label="In progress" />
-      <Stat value={counts.pending} label="Pending" />
-    </div>
-  );
-}
-
-function Stat({ value, label }) {
-  return (
-    <div className="stat-card">
-      <span className="stat-label">{label}</span>
-      <h2>{value}</h2>
-    </div>
-  );
-}
-
-// TASK GRID COMPONENT
-function TaskGrid({ tasks, onEdit, onDelete }) {
-  return tasks.length ? (
-    <div className="task-list">
-      {tasks.map((task) => (
-        <TaskCard
-          key={task.id}
-          task={task}
-          onEdit={onEdit}
-          onDelete={onDelete}
-        />
-      ))}
-    </div>
-  ) : (
-    <div className="empty-state">
-      <span>✦</span>
-      <h3>No tasks yet</h3>
-      <p>
-        Create a task or import sample tasks to get started.
-      </p>
-    </div>
-  );
-}
+export default Dashboard;

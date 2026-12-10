@@ -1,4 +1,5 @@
 const Task = require('../models/Task');
+const Activity = require('../models/Activity');
 const cloudinary = require('../config/cloudinary');
 const { hasValidImageSignature } = require('../middleware/upload');
 const asyncHandler = require('../utils/asyncHandler');
@@ -7,13 +8,13 @@ const { pickAllowed, isValidObjectId } = require('../utils/clean');
 const fields = [
   'title',
   'description',
+  'aiSummary',
   'priority',
   'status',
   'dueDate'
 ];
 
-const isAdmin = (user) =>
-  user.role === 'admin';
+const isAdmin = (user) => user.role === 'admin';
 
 const taskFilter = (user, taskId) => {
   if (isAdmin(user)) {
@@ -26,15 +27,54 @@ const taskFilter = (user, taskId) => {
   };
 };
 
+// Save activity and broadcast through Socket.io
+const createActivity = async (req, action, description, taskId) => {
+  try {
+    const activity = await Activity.create({
+      user: req.user._id,
+      action,
+      description,
+      taskId
+    });
+
+    const populatedActivity = await Activity.findById(activity._id)
+      .populate('user', 'name email role');
+
+    const io = req.app.get('io');
+
+    if (io) {
+      io.to('workspace').emit('activity:new', populatedActivity);
+      io.to('workspace').emit('notification:new', {
+        id: populatedActivity._id,
+        type: 'activity',
+        action,
+        title: `Task ${action}`,
+        message: description,
+        user: populatedActivity.user,
+        taskId,
+        createdAt: populatedActivity.createdAt
+      });
+    }
+  } catch (error) {
+    console.error('Activity creation error:', error.message);
+  }
+};
+
 // CREATE TASK
 exports.createTask = asyncHandler(async (req, res) => {
   const data = pickAllowed(req.body, fields);
 
-  // Always assign the logged-in user.
   const task = await Task.create({
     ...data,
     createdBy: req.user._id
   });
+
+  await createActivity(
+    req,
+    'created',
+    `Created task: ${task.title}`,
+    task._id
+  );
 
   res.status(201).json({
     success: true,
@@ -113,6 +153,13 @@ exports.updateTask = asyncHandler(async (req, res) => {
     });
   }
 
+  await createActivity(
+    req,
+    'updated',
+    `Updated task: ${task.title}`,
+    task._id
+  );
+
   res.json({
     success: true,
     message: 'Task updated successfully',
@@ -139,6 +186,13 @@ exports.deleteTask = asyncHandler(async (req, res) => {
       message: 'Task not found or access denied'
     });
   }
+
+  await createActivity(
+    req,
+    'deleted',
+    `Deleted task: ${task.title}`,
+    task._id
+  );
 
   res.json({
     success: true,
