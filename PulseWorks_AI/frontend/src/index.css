@@ -965,3 +965,230 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+
+/* Task Attachments & Document RAG Q&A */
+.task-attachments {
+  margin: 12px 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.task-attachments strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #334155;
+  margin-bottom: 8px;
+}
+
+.attachment-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid #e2e8f0;
+  font-size: 12px;
+}
+
+.attachment-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #4338ca;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-link:hover {
+  text-decoration: underline;
+}
+
+.attachment-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.attachment-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.attachment-badge.indexed {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.attachment-badge.failed {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.icon-delete-button {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.icon-delete-button:hover {
+  color: #dc2626;
+}
+
+.upload-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  padding: 8px 12px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.upload-label:hover:not(.disabled) {
+  background: #f1f5f9;
+}
+
+.upload-label.disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.document-qa-card {
+  background: white;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 22px;
+  margin-top: 28px;
+}
+
+.qa-subtitle {
+  color: #64748b;
+  font-size: 13px;
+  margin-top: 4px;
+}
+
+.vector-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #ede9fe;
+  color: #4338ca;
+  padding: 6px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.qa-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.qa-input-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.qa-input-row input {
+  flex: 1;
+  min-width: 240px;
+  padding: 11px 13px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.qa-input-row button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.qa-answer-box {
+  margin-top: 18px;
+  padding: 15px;
+  border-radius: 10px;
+  background: #f5f3ff;
+  border: 1px solid #ddd6fe;
+}
+
+.qa-answer-box > strong {
+  color: #4338ca;
+  font-size: 13px;
+  display: block;
+  margin-bottom: 6px;
+}
+
+.qa-answer-box > p {
+  color: #1e293b;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-line;
+}
+
+.qa-citations {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qa-citations h4 {
+  font-size: 13px;
+  color: #334155;
+}
+
+.citation-item {
+  background: white;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.citation-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #4338ca;
+  margin-bottom: 5px;
+}
+
+.citation-meta small {
+  color: #64748b;
+  font-weight: 600;
+}
+
+.citation-item p {
+  font-size: 12px;
+  color: #475569;
+  line-height: 1.5;
+  white-space: pre-line;
+}
+
+@media (max-width: 768px) {
+  .qa-controls {
+    grid-template-columns: 1fr;
+  }
+}

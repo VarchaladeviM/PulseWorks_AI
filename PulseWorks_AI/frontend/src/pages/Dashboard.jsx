@@ -7,9 +7,20 @@ import TaskCard from "../components/TaskCard";
 import TaskForm from "../components/TaskForm";
 import ActivityFeed from "../components/ActivityFeed";
 import WorkspaceChat from "../components/WorkspaceChat";
+import DocumentQA from "../components/DocumentQA";
 import { API_URL, SOCKET_URL } from "../utils/config";
 
-function TaskGrid({ items, onEdit, onDelete, onSummarize, summarizingId }) {
+function TaskGrid({
+  items,
+  onEdit,
+  onDelete,
+  onSummarize,
+  summarizingId,
+  onUploadAttachment,
+  onDeleteAttachment,
+  uploadingId,
+  onAskDocuments,
+}) {
   if (!items.length) {
     return <p className="empty-state">No tasks found.</p>;
   }
@@ -24,6 +35,10 @@ function TaskGrid({ items, onEdit, onDelete, onSummarize, summarizingId }) {
           onDelete={onDelete}
           onSummarize={onSummarize}
           summarizingId={summarizingId}
+          onUploadAttachment={onUploadAttachment}
+          onDeleteAttachment={onDeleteAttachment}
+          uploadingId={uploadingId}
+          onAskDocuments={onAskDocuments}
         />
       ))}
     </div>
@@ -38,6 +53,9 @@ function Dashboard({ user, onLogout }) {
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState("");
   const [summarizingId, setSummarizingId] = useState(null);
+  const [uploadingId, setUploadingId] = useState(null);
+  const [qaTaskId, setQaTaskId] = useState("");
+  const [vectorRefreshKey, setVectorRefreshKey] = useState(0);
   const [workspaceSummary, setWorkspaceSummary] = useState("");
   const [digestLoading, setDigestLoading] = useState(false);
 
@@ -280,6 +298,73 @@ function Dashboard({ user, onLogout }) {
     }
   }
 
+  async function uploadTaskAttachment(taskId, file) {
+    try {
+      setApiError("");
+      setUploadingId(taskId);
+
+      const formData = new FormData();
+      formData.append("attachment", file);
+
+      const response = await fetch(`${API_URL}/tasks/${taskId}/attachments`, {
+        method: "POST",
+        credentials: "include",
+        body: formData,
+      });
+
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.message || "Attachment upload failed");
+      }
+
+      const newAttachment = result.data?.attachment;
+      if (newAttachment) {
+        setTasks((previous) =>
+          previous.map((item) =>
+            item.id === taskId
+              ? { ...item, attachments: [...(item.attachments || []), newAttachment] }
+              : item
+          )
+        );
+        setVectorRefreshKey((k) => k + 1);
+      }
+    } catch (error) {
+      setApiError(error.message);
+    } finally {
+      setUploadingId(null);
+    }
+  }
+
+  async function deleteTaskAttachment(taskId, attachmentId) {
+    try {
+      setApiError("");
+
+      const result = await request(
+        `/tasks/${taskId}/attachments/${attachmentId}`,
+        { method: "DELETE" }
+      );
+
+      setTasks((previous) =>
+        previous.map((item) =>
+          item.id === taskId ? mapTask(result.data) : item
+        )
+      );
+      setVectorRefreshKey((k) => k + 1);
+    } catch (error) {
+      setApiError(error.message);
+    }
+  }
+
+  function handleAskDocumentsForTask(taskId) {
+    setQaTaskId(taskId);
+    navigate("tasks");
+    setTimeout(() => {
+      document
+        .getElementById("document-qa-panel")
+        ?.scrollIntoView({ behavior: "smooth" });
+    }, 50);
+  }
+
   async function generateWorkspaceDigest() {
     try {
       setApiError("");
@@ -507,6 +592,10 @@ function Dashboard({ user, onLogout }) {
                   onDelete={deleteTask}
                   onSummarize={summarizeTaskCard}
                   summarizingId={summarizingId}
+                  onUploadAttachment={uploadTaskAttachment}
+                  onDeleteAttachment={deleteTaskAttachment}
+                  uploadingId={uploadingId}
+                  onAskDocuments={handleAskDocumentsForTask}
                 />
               )}
 
@@ -560,8 +649,19 @@ function Dashboard({ user, onLogout }) {
                   onDelete={deleteTask}
                   onSummarize={summarizeTaskCard}
                   summarizingId={summarizingId}
+                  onUploadAttachment={uploadTaskAttachment}
+                  onDeleteAttachment={deleteTaskAttachment}
+                  uploadingId={uploadingId}
+                  onAskDocuments={handleAskDocumentsForTask}
                 />
               )}
+
+              <DocumentQA
+                tasks={tasks}
+                selectedTaskId={qaTaskId}
+                onSelectTaskId={setQaTaskId}
+                refreshKey={vectorRefreshKey}
+              />
             </section>
           )}
 

@@ -1,6 +1,12 @@
 const axios = require('axios');
 const Task = require('../models/Task');
+const DocumentChunk = require('../models/DocumentChunk');
 const { isValidObjectId } = require('../utils/clean');
+const { generateEmbedding } = require('../services/embeddingService');
+const {
+  getVectorProvider,
+  querySimilarChunks,
+} = require('../services/vectorStore');
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const DEFAULT_MODEL = 'openai/gpt-4o-mini';
@@ -199,8 +205,186 @@ const summarizeWorkspaceTasks = async (req, res) => {
   }
 };
 
+const validateDocumentQueryScope = async (req, taskId, attachmentId) => {
+  if (taskId !== undefined && taskId !== null && taskId !== '') {
+    if (!isValidObjectId(String(taskId))) {
+      const error = new Error('Invalid task ID');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const task = await Task.findOne(buildTaskFilter(req.user, taskId));
+    if (!task) {
+      const error = new Error('Task not found or access denied');
+      error.statusCode = 404;
+      throw error;
+    }
+  }
+
+  if (attachmentId !== undefined && attachmentId !== null && attachmentId !== '') {
+    if (!isValidObjectId(String(attachmentId))) {
+      const error = new Error('Invalid attachment ID');
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+};
+
+const searchDocuments = async (req, res) => {
+  try {
+    const { query, taskId, attachmentId, topK } = req.body || {};
+    const trimmedQuery = typeof query === 'string' ? query.trim() : '';
+
+    if (!trimmedQuery) {
+      return res.status(400).json({
+        success: false,
+        message: 'Search query is required',
+      });
+    }
+
+    if (trimmedQuery.length > 1000) {
+      return res.status(400).json({
+        success: false,
+        message: 'Search query must not exceed 1000 characters',
+      });
+    }
+
+    await validateDocumentQueryScope(req, taskId, attachmentId);
+
+    const k = Math.min(Math.max(Number.parseInt(topK, 10) || 5, 1), 10);
+    const queryEmbedding = await generateEmbedding(trimmedQuery);
+    const matches = await querySimilarChunks({
+      queryEmbedding,
+      user: req.user,
+      taskId: taskId || undefined,
+      attachmentId: attachmentId || undefined,
+      topK: k,
+    });
+
+    return res.status(200).json({
+      success: true,
+      provider: getVectorProvider(),
+      count: matches.length,
+      matches,
+    });
+  } catch (error) {
+    console.error('Document Search Error:', error.message);
+
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || 'Document search failed. Please try again.',
+    });
+  }
+};
+
+const askDocuments = async (req, res) => {
+  try {
+    const { question, taskId, attachmentId, topK } = req.body || {};
+    const trimmedQuestion = typeof question === 'string' ? question.trim() : '';
+
+    if (!trimmedQuestion) {
+      return res.status(400).json({
+        success: false,
+        message: 'Question is required',
+      });
+    }
+
+    if (trimmedQuestion.length > 1000) {
+      return res.status(400).json({
+        success: false,
+        message: 'Question must not exceed 1000 characters',
+      });
+    }
+
+    await validateDocumentQueryScope(req, taskId, attachmentId);
+
+    const k = Math.min(Math.max(Number.parseInt(topK, 10) || 5, 1), 10);
+    const queryEmbedding = await generateEmbedding(trimmedQuestion);
+    const matches = await querySimilarChunks({
+      queryEmbedding,
+      user: req.user,
+      taskId: taskId || undefined,
+      attachmentId: attachmentId || undefined,
+      topK: k,
+    });
+
+    const provider = getVectorProvider();
+
+    if (!matches.length) {
+      return res.status(200).json({
+        success: true,
+        provider,
+        answer:
+          'No indexed document content matched your selection. Upload a PDF, TXT, MD, CSV, or JSON attachment to a task first.',
+        citations: [],
+      });
+    }
+
+    const contextBlock = matches
+      .map(
+        (match, index) =>
+          `[Source ${index + 1}: ${match.fileName} | chunk #${match.chunkIndex + 1} | score ${match.score}]\n${match.content}`
+      )
+      .join('\n\n')
+      .slice(0, 6000);
+
+    const answer = await requestSummaryFromOpenRouter(
+      'You are PulseWorks Document Q&A assistant. Answer the user question using ONLY the provided attachment document excerpts. Cite sources inline like [Source 1]. If the excerpts do not contain enough information, clearly state what is missing.',
+      `Document Excerpts:\n${contextBlock}\n\nQuestion: ${trimmedQuestion}`
+    );
+
+    const citations = matches.map((match, index) => ({
+      sourceNumber: index + 1,
+      vectorId: match.vectorId,
+      taskId: match.taskId,
+      attachmentId: match.attachmentId,
+      fileName: match.fileName,
+      chunkIndex: match.chunkIndex,
+      score: match.score,
+      excerpt: match.content.slice(0, 260),
+    }));
+
+    return res.status(200).json({
+      success: true,
+      provider,
+      answer,
+      citations,
+    });
+  } catch (error) {
+    console.error('Ask Documents Error:', error.response?.data || error.message);
+
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || 'Unable to answer question from documents.',
+    });
+  }
+};
+
+const getVectorStatus = async (req, res) => {
+  try {
+    const filter = isAdmin(req.user) ? {} : { createdBy: req.user._id };
+    const totalChunks = await DocumentChunk.countDocuments(filter);
+
+    return res.status(200).json({
+      success: true,
+      provider: getVectorProvider(),
+      totalChunks,
+    });
+  } catch (error) {
+    console.error('Vector Status Error:', error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to retrieve vector database status',
+    });
+  }
+};
+
 module.exports = {
   summarizeTask,
   summarizeTaskById,
   summarizeWorkspaceTasks,
+  searchDocuments,
+  askDocuments,
+  getVectorStatus,
 };

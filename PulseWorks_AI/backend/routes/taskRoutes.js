@@ -19,6 +19,11 @@ router.post(
   controller.uploadTaskAttachment
 );
 
+router.delete(
+  '/:id/attachments/:attachmentId',
+  controller.deleteTaskAttachment
+);
+
 router.route('/:id')
   .get(controller.getTask)
   .put(controller.updateTask)

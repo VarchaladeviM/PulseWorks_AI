@@ -12,7 +12,7 @@ module.exports = (err, req, res, next) => {
   }
   if (err.name === 'MulterError') {
     statusCode = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
-    message = err.code === 'LIMIT_FILE_SIZE' ? 'Image must be 5 MB or smaller' : err.message;
+    message = err.code === 'LIMIT_FILE_SIZE' ? 'File must be 5 MB or smaller' : err.message;
   }
   if (err.http_code && err.message) {
     statusCode = 502;

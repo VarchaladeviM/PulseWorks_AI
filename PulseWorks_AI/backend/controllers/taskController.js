@@ -1,7 +1,18 @@
+const mongoose = require('mongoose');
 const Task = require('../models/Task');
 const Activity = require('../models/Activity');
 const cloudinary = require('../config/cloudinary');
-const { hasValidImageSignature } = require('../middleware/upload');
+const { hasValidAttachmentSignature } = require('../middleware/upload');
+const {
+  isDocumentMimeType,
+  extractTextFromBuffer,
+  chunkText,
+} = require('../services/documentParser');
+const { generateEmbeddings } = require('../services/embeddingService');
+const {
+  upsertDocumentChunks,
+  deleteAttachmentVectors,
+} = require('../services/vectorStore');
 const asyncHandler = require('../utils/asyncHandler');
 const { pickAllowed, isValidObjectId } = require('../utils/clean');
 
@@ -187,6 +198,17 @@ exports.deleteTask = asyncHandler(async (req, res) => {
     });
   }
 
+  if (Array.isArray(task.attachments) && task.attachments.length > 0) {
+    await Promise.all(
+      task.attachments.map((att) =>
+        deleteAttachmentVectors({
+          taskId: task._id,
+          attachmentId: att._id,
+        }).catch(() => {})
+      )
+    );
+  }
+
   await createActivity(
     req,
     'deleted',
@@ -200,7 +222,7 @@ exports.deleteTask = asyncHandler(async (req, res) => {
   });
 });
 
-// UPLOAD TASK ATTACHMENT
+// UPLOAD TASK ATTACHMENT (Images & Vector-Indexed Documents)
 exports.uploadTaskAttachment = asyncHandler(async (req, res) => {
   if (!isValidObjectId(req.params.id)) {
     return res.status(400).json({
@@ -212,14 +234,14 @@ exports.uploadTaskAttachment = asyncHandler(async (req, res) => {
   if (!req.file) {
     return res.status(400).json({
       success: false,
-      message: 'Please select an image attachment'
+      message: 'Please select a file attachment'
     });
   }
 
-  if (!hasValidImageSignature(req.file.buffer, req.file.mimetype)) {
+  if (!hasValidAttachmentSignature(req.file.buffer, req.file.mimetype)) {
     return res.status(400).json({
       success: false,
-      message: 'The uploaded file is not a valid supported image'
+      message: 'The uploaded file is not a valid supported image or document'
     });
   }
 
@@ -245,10 +267,13 @@ exports.uploadTaskAttachment = asyncHandler(async (req, res) => {
     });
   }
 
+  const isDoc = isDocumentMimeType(req.file.mimetype);
+  const resourceType = isDoc ? 'raw' : 'image';
+
   const uploaded = await new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream({
       folder: 'pulseworks/task-attachments',
-      resource_type: 'image',
+      resource_type: resourceType,
       use_filename: false,
       unique_filename: true,
       overwrite: false
@@ -260,14 +285,61 @@ exports.uploadTaskAttachment = asyncHandler(async (req, res) => {
     stream.end(req.file.buffer);
   });
 
+  const attachmentId = new mongoose.Types.ObjectId();
+  const safeName = req.file.originalname
+    .replace(/[\\/\0]/g, '')
+    .slice(0, 255);
+
+  let vectorStatus = 'not_applicable';
+  let vectorProvider = 'none';
+  let indexedChunks = 0;
+  let extractedPreview = '';
+
+  if (isDoc) {
+    try {
+      const extractedText = await extractTextFromBuffer(
+        req.file.buffer,
+        req.file.mimetype
+      );
+      const chunks = chunkText(extractedText);
+
+      if (chunks.length > 0) {
+        const embeddings = await generateEmbeddings(chunks);
+        const indexResult = await upsertDocumentChunks({
+          taskId: task._id,
+          attachmentId,
+          userId: req.user._id,
+          fileName: safeName,
+          mimeType: req.file.mimetype,
+          chunks,
+          embeddings,
+        });
+
+        vectorStatus = 'indexed';
+        vectorProvider = indexResult.provider;
+        indexedChunks = indexResult.indexedChunks;
+        extractedPreview = extractedText.slice(0, 400);
+      } else {
+        vectorStatus = 'failed';
+      }
+    } catch (indexError) {
+      console.error('Document vector indexing failed:', indexError.message);
+      vectorStatus = 'failed';
+    }
+  }
+
   const attachment = {
+    _id: attachmentId,
     url: uploaded.secure_url,
     publicId: uploaded.public_id,
-    originalName: req.file.originalname
-      .replace(/[\\/\0]/g, '')
-      .slice(0, 255),
+    originalName: safeName,
     mimeType: req.file.mimetype,
-    size: req.file.size
+    resourceType,
+    size: req.file.size,
+    vectorStatus,
+    vectorProvider,
+    indexedChunks,
+    extractedPreview,
   };
 
   try {
@@ -276,20 +348,97 @@ exports.uploadTaskAttachment = asyncHandler(async (req, res) => {
   } catch (error) {
     await cloudinary.uploader.destroy(
       uploaded.public_id,
-      { resource_type: 'image' }
+      { resource_type: resourceType }
     ).catch(() => {});
+
+    if (isDoc) {
+      await deleteAttachmentVectors({
+        taskId: task._id,
+        attachmentId,
+      }).catch(() => {});
+    }
 
     throw error;
   }
 
+  await createActivity(
+    req,
+    'updated',
+    `Attached ${safeName} to task: ${task.title}`,
+    task._id
+  );
+
   res.status(201).json({
     success: true,
-    message: 'Task attachment uploaded successfully',
+    message: isDoc && vectorStatus === 'indexed'
+      ? `Document uploaded and indexed (${indexedChunks} chunks in ${vectorProvider})`
+      : 'Task attachment uploaded successfully',
     data: {
       taskId: task._id,
-      attachment: task.attachments[
-        task.attachments.length - 1
-      ]
+      attachment: task.attachments[task.attachments.length - 1]
     }
+  });
+});
+
+// DELETE TASK ATTACHMENT
+exports.deleteTaskAttachment = asyncHandler(async (req, res) => {
+  if (!isValidObjectId(req.params.id) || !isValidObjectId(req.params.attachmentId)) {
+    return res.status(400).json({
+      success: false,
+      message: 'Invalid task or attachment ID'
+    });
+  }
+
+  const task = await Task.findOne(
+    taskFilter(req.user, req.params.id)
+  );
+
+  if (!task) {
+    return res.status(404).json({
+      success: false,
+      message: 'Task not found or access denied'
+    });
+  }
+
+  const attachment = task.attachments.id(req.params.attachmentId);
+  if (!attachment) {
+    return res.status(404).json({
+      success: false,
+      message: 'Attachment not found'
+    });
+  }
+
+  const publicId = attachment.publicId;
+  const resourceType = attachment.resourceType || 'image';
+  const fileName = attachment.originalName;
+
+  task.attachments.pull(attachment._id);
+  await task.save();
+
+  if (
+    process.env.CLOUDINARY_CLOUD_NAME &&
+    process.env.CLOUDINARY_API_KEY &&
+    process.env.CLOUDINARY_API_SECRET &&
+    publicId
+  ) {
+    await cloudinary.uploader.destroy(publicId, { resource_type: resourceType }).catch(() => {});
+  }
+
+  await deleteAttachmentVectors({
+    taskId: task._id,
+    attachmentId: attachment._id,
+  }).catch(() => {});
+
+  await createActivity(
+    req,
+    'updated',
+    `Removed attachment ${fileName} from task: ${task.title}`,
+    task._id
+  );
+
+  res.json({
+    success: true,
+    message: 'Attachment deleted successfully',
+    data: task,
   });
 });
